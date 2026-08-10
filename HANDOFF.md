@@ -96,6 +96,27 @@ killall cfprefsd
   `realHomeDirectory()` via `getpwuid` so it points at the *real* `~/.claude`, not
   the sandbox container; rolls back the bookmark on install failure), "Preview with
   sample data" + "Install Claude Code", Exit-demo back to onboarding.
+- **Menu bar icon settings** (1.1.0) — *Animate icon* (off stops the 1s timer
+  entirely and rests on frame 0, the grounded pose) and *Monochrome icon*
+  (template rendering, so it follows the menu bar's light/dark appearance).
+  Shown as **switches**, not checkmark rows: a leading checkmark is the native
+  menu idiom but needs a checkmark column, which would indent the whole footer
+  out of line with the 14pt section titles above; switches keep the labels
+  aligned and read as state rather than as commands (Wi-Fi/Bluetooth menus do
+  the same), and `Toggle` carries the checkbox role and on/off value for
+  VoiceOver for free. They appear **both** in the footer and in the
+  "Setup complete" panel — the icon is already visible in that state, so its
+  settings have to be reachable there too.
+  Persisted in `UserDefaults`; *Animate icon* seeds from Reduce Motion on first
+  launch and is **written back immediately**, since `didSet` does not fire for
+  assignments in `init` and the setting would otherwise re-derive from System
+  Settings on every launch. `usageBody` sits in a `TimelineView(.periodic)`
+  because the 5h-expiry state is derived from the current time and used to ride
+  on the animation timer's 1s publishes.
+  The monochrome frames are the same silhouettes with the **eyes punched out to
+  transparent** — template rendering keeps only the alpha channel, so opaque eyes
+  would flatten into a featureless blob. Regenerate with
+  `Art/robot/make_mono_frames.py` if the art ever changes.
 - **`FileWatcher`** auto-refresh: the hook updates `rate_limits.json` via `mv`
   (atomic inode swap). Two things are required for live updates in the sandbox and
   both are in place: (1) hold security-scoped access for the watcher's lifetime
@@ -144,7 +165,7 @@ Developer Tools. So only the build upload remains:
 | File | Role |
 |---|---|
 | `Sources/TokenUsage/TokenUsageApp.swift` | App entry; `.menuBarExtraStyle(.window)` |
-| `Sources/TokenUsage/MenuBarLabel.swift` | Menu bar icon (`RobotIcon`, base64 frames) + "Start"/percent label |
+| `Sources/TokenUsage/MenuBarLabel.swift` | Menu bar icon (`RobotIcon`, base64 color + monochrome frames) + "Start"/percent label |
 | `Sources/TokenUsage/MenuContentView.swift` | Dropdown: sections, progress bars, footer, `MenuRowButtonStyle` |
 | `Sources/TokenUsage/OnboardingView.swift` | Onboarding + `NSOpenPanel` grant |
 | `Sources/TokenUsage/AboutView.swift` | About popup + its window (`AboutPanel`) |

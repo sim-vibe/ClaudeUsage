@@ -51,6 +51,15 @@ struct MenuContentView: View {
             }
             .buttonStyle(.link)
             .font(.caption)
+
+            // The menu bar icon is already visible in this state, so its settings
+            // have to be reachable here too — not only once data arrives.
+            Divider().padding(.vertical, 4)
+
+            VStack(spacing: 1) {
+                settingToggle("Animate icon", isOn: $model.animateIcon)
+                settingToggle("Monochrome icon", isOn: $model.useMonochromeIcon)
+            }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 16)
@@ -59,9 +68,20 @@ struct MenuContentView: View {
 
     @ViewBuilder
     private func usageBody(rl: RateLimits?) -> some View {
+        // `fhExpired` is derived from the current time, so it needs its own tick.
+        // It used to ride on the animation timer's 1s `frameIndex` publishes;
+        // that timer is now off whenever the user turns the animation off.
+        // A TimelineView also only runs while the dropdown is actually open.
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            usageBodyContent(rl: rl, now: context.date)
+        }
+    }
+
+    @ViewBuilder
+    private func usageBodyContent(rl: RateLimits?, now: Date) -> some View {
         let fh = rl?.five_hour
         let sd = rl?.seven_day
-        let nowTs = Date().timeIntervalSince1970
+        let nowTs = now.timeIntervalSince1970
         let fhExpired = fh.map { nowTs > $0.resets_at } ?? false
 
         VStack(alignment: .leading, spacing: 0) {
@@ -154,6 +174,15 @@ struct MenuContentView: View {
                     .padding(.horizontal, 5)
                     .padding(.vertical, 3)
 
+                settingToggle("Animate icon", isOn: $model.animateIcon)
+                    .padding(.horizontal, 14)
+                settingToggle("Monochrome icon", isOn: $model.useMonochromeIcon)
+                    .padding(.horizontal, 14)
+
+                Divider()
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 3)
+
                 Button { showAbout() } label: {
                     HStack { Text("About"); Spacer() }
                 }
@@ -166,10 +195,7 @@ struct MenuContentView: View {
                 Button {
                     NSApplication.shared.terminate(nil)
                 } label: {
-                    HStack {
-                        Text("Quit")
-                        Spacer()
-                    }
+                    HStack { Text("Quit"); Spacer() }
                 }
                 .buttonStyle(MenuRowButtonStyle())
                 .keyboardShortcut("q")
@@ -177,6 +203,23 @@ struct MenuContentView: View {
             .padding(.bottom, 6)
         }
         .frame(width: 330, alignment: .leading)
+    }
+
+    /// Persistent setting, not a command — a switch rather than a highlighting
+    /// menu row, matching how the Wi-Fi and Bluetooth menus present state.
+    private func settingToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            // Labelled by the Text above; the switch itself carries no label so
+            // the title stays flush with whatever rows surround it.
+            Toggle("", isOn: isOn)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .labelsHidden()
+                .accessibilityLabel(title)
+        }
+        .padding(.vertical, 3)
     }
 
     private func banner(_ text: String, icon: String, color: Color) -> some View {

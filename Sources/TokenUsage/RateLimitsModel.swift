@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import AppKit
 
 struct RateWindow: Codable {
     // Claude Code sometimes sends a fractional percentage (e.g. 14.0000001),
@@ -26,11 +27,37 @@ final class RateLimitsModel: ObservableObject {
     @Published var frameIndex: Int = 0
     @Published var lastLoaded: Date?
 
+    /// Menu bar icon preferences, persisted in `UserDefaults`.
+    @Published var animateIcon: Bool {
+        didSet {
+            UserDefaults.standard.set(animateIcon, forKey: Self.animateIconKey)
+            applyAnimationSetting()
+        }
+    }
+    @Published var useMonochromeIcon: Bool {
+        didSet { UserDefaults.standard.set(useMonochromeIcon, forKey: Self.monochromeIconKey) }
+    }
+
+    private static let animateIconKey = "animateIcon"
+    private static let monochromeIconKey = "useMonochromeIcon"
+
     private var fileWatcher: FileWatcher?
     private var animationTimer: Timer?
     private var ageTimer: Timer?
 
     init() {
+        // First launch defaults to still if the system asks for reduced motion.
+        // It must be written back, or `didSet` never runs for this assignment and
+        // the setting would silently re-derive from System Settings every launch
+        // instead of staying where the user left it.
+        let defaults = UserDefaults.standard
+        let storedAnimate = defaults.object(forKey: Self.animateIconKey) as? Bool
+        animateIcon = storedAnimate ?? !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        useMonochromeIcon = defaults.bool(forKey: Self.monochromeIconKey)
+        if storedAnimate == nil {
+            defaults.set(animateIcon, forKey: Self.animateIconKey)
+        }
+
         // A security-scoped bookmark can resolve yet grant no working access, so
         // onboarding is gated on the folder being readable, not merely resolving.
         // Re-granting needs the open-panel gesture, so a broken grant falls back
@@ -43,7 +70,7 @@ final class RateLimitsModel: ObservableObject {
             BookmarkManager.shared.clearBookmark()
             isOnboarded = false
         }
-        startAnimationTimer()
+        applyAnimationSetting()
         startAgeTimer()
     }
 
@@ -121,10 +148,22 @@ final class RateLimitsModel: ObservableObject {
             .appendingPathComponent("widgets/rate_limits.json")
     }
 
-    private func startAnimationTimer() {
+    /// Start or stop the jump animation. With it off no timer runs at all, so the
+    /// menu bar item stops being redrawn once a second.
+    private func applyAnimationSetting() {
+        animationTimer?.invalidate()
+        animationTimer = nil
+        guard animateIcon else {
+            // Frame 0 is the grounded pose — the right one to rest on.
+            frameIndex = 0
+            return
+        }
         animationTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.frameIndex = Int(Date().timeIntervalSince1970) % 4
+                // A tick enqueued before the timer was invalidated must not land
+                // after it and un-pin frame 0.
+                guard let self, self.animateIcon else { return }
+                self.frameIndex = (self.frameIndex + 1) % 4
             }
         }
     }

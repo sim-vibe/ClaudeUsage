@@ -145,6 +145,11 @@ For **1.0.2** (build 7):
 The app icon now adopts the new macOS icon appearance, with light, dark, and tinted variants.
 ```
 
+For **1.1.0** (build 9):
+```
+You can now customize the menu bar icon. Two new options in the menu let you turn the robot's jump animation off, and switch to a monochrome icon that follows your menu bar's light or dark appearance. If you have Reduce Motion turned on, the animation now starts off by default.
+```
+
 ---
 
 ## Other ASC fields — verify, don't optimize
