@@ -1,9 +1,12 @@
 import SwiftUI
 import AppKit
+import Charts
+import StoreKit
 
 struct MenuContentView: View {
     @EnvironmentObject var model: RateLimitsModel
     @State private var isRefreshing = false
+    @Environment(\.requestReview) private var requestReview
 
     private let reconnectTitle = "Reconnect ~/.claude"
 
@@ -12,6 +15,20 @@ struct MenuContentView: View {
             OnboardingView()
         } else {
             usageContent
+                .onAppear { menuOpened() }
+        }
+    }
+
+    /// Counts the open, then asks for a review only when the gate allows. The app
+    /// has no windows of its own, so it must be activated for the prompt to show.
+    private func menuOpened() {
+        model.refreshLaunchAtLogin()
+        ReviewGate.noteMenuOpen()
+        guard ReviewGate.isEligible(rl: model.rateLimits, isDemo: model.isDemo) else { return }
+        ReviewGate.markPrompted()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            NSApp.activate(ignoringOtherApps: true)
+            requestReview()
         }
     }
 
@@ -111,7 +128,8 @@ struct MenuContentView: View {
                     title: "Current session",
                     pctText: fhExpired ? "0% used" : "\(fh?.pct ?? 0)% used",
                     barPct: fhExpired ? 0 : (fh?.used_percentage ?? 0),
-                    subtitle: fhExpired ? "Next response will refresh" : fh.map { formatReset($0.resets_at) }
+                    subtitle: fhExpired ? "Next response will refresh" : fh.map { formatReset($0.resets_at) },
+                    pace: fhExpired ? nil : paceText(.session)
                 )
 
                 Divider()
@@ -120,8 +138,11 @@ struct MenuContentView: View {
                     title: "Current week (all models)",
                     pctText: "\(sd?.pct ?? 0)% used",
                     barPct: sd?.used_percentage ?? 0,
-                    subtitle: sd.map { formatReset($0.resets_at) }
+                    subtitle: sd.map { formatReset($0.resets_at) },
+                    pace: paceText(.week)
                 )
+
+                dailyPeakChart
             }
             .padding(.horizontal, 14)
             .padding(.top, 14)
@@ -178,6 +199,24 @@ struct MenuContentView: View {
                     .padding(.horizontal, 14)
                 settingToggle("Monochrome icon", isOn: $model.useMonochromeIcon)
                     .padding(.horizontal, 14)
+                HStack {
+                    Text("Menu bar")
+                    Spacer()
+                    Picker("", selection: $model.menuBarFormat) {
+                        ForEach(MenuBarFormat.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .controlSize(.mini)
+                    .labelsHidden()
+                    .frame(width: 150)
+                    .accessibilityLabel("Menu bar shows")
+                }
+                .padding(.vertical, 3)
+                .padding(.horizontal, 14)
+                settingToggle("Usage alerts", isOn: Binding(get: { model.notificationsEnabled }, set: { model.setNotifications($0) }))
+                    .padding(.horizontal, 14)
+                settingToggle("Launch at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
+                    .padding(.horizontal, 14)
 
                 Divider()
                     .padding(.horizontal, 5)
@@ -228,7 +267,7 @@ struct MenuContentView: View {
             .foregroundStyle(color)
     }
 
-    private func usageSection(title: String, pctText: String, barPct: Double, subtitle: String?) -> some View {
+    private func usageSection(title: String, pctText: String, barPct: Double, subtitle: String?, pace: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(title)
@@ -247,6 +286,49 @@ struct MenuContentView: View {
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
+            if let pace {
+                Text(pace)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.orange)
+            }
+        }
+    }
+
+    /// "At this pace" line, shown only when the recent trend would hit the limit
+    /// before the window resets.
+    private func paceText(_ w: UsageWindow) -> String? {
+        guard let rl = model.rateLimits,
+              let eta = UsageProjection.limitTime(w, current: rl, history: model.displayHistory) else { return nil }
+        return "At this pace: limit \(dayPhrase(eta, "around"))"
+    }
+
+    /// Highest session usage per day. Hidden until there are two days to compare.
+    @ViewBuilder
+    private var dailyPeakChart: some View {
+        let peaks = UsageHistory.dailyPeaks(from: model.displayHistory)
+        if peaks.count >= 2 {
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Daily peak (session)")
+                    .font(.system(.callout, design: .monospaced).weight(.semibold))
+                Chart(peaks) { p in
+                    BarMark(x: .value("Day", p.day, unit: .day), y: .value("Peak", p.peak))
+                        .foregroundStyle(Color.blue)
+                }
+                .chartYScale(domain: 0...100)
+                .chartYAxis {
+                    AxisMarks(values: [0, 50, 100]) { _ in
+                        AxisGridLine()
+                        AxisValueLabel()
+                    }
+                }
+                .chartXAxis {
+                    AxisMarks(values: .stride(by: .day)) { _ in
+                        AxisValueLabel(format: .dateTime.weekday(.abbreviated))
+                    }
+                }
+                .frame(height: 70)
+            }
         }
     }
 
@@ -264,19 +346,22 @@ struct MenuContentView: View {
     private func formatReset(_ epoch: TimeInterval) -> String {
         // Use the user's local time zone (no hard-coded region) for an
         // internationalized, English-only display.
-        let now = Date()
         let dt = Date(timeIntervalSince1970: epoch)
+        if dt <= Date() { return "Reset \(dayPhrase(dt, "at"))" }
+        return "Resets \(dayPhrase(dt, "at"))"
+    }
+
+    /// "today at 3:40pm", "tomorrow around 1:06am", "Dec 18 at 10:41pm".
+    private func dayPhrase(_ dt: Date, _ joiner: String) -> String {
         let cal = Calendar.current
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "en_US")
         fmt.dateFormat = "h:mma"
         let timeStr = fmt.string(from: dt).lowercased()
-
-        if dt <= now { return "Reset today at \(timeStr)" }
-        if cal.isDateInToday(dt) { return "Resets today at \(timeStr)" }
-        if cal.isDateInTomorrow(dt) { return "Resets tomorrow at \(timeStr)" }
+        if cal.isDateInToday(dt) || dt <= Date() { return "today \(joiner) \(timeStr)" }
+        if cal.isDateInTomorrow(dt) { return "tomorrow \(joiner) \(timeStr)" }
         fmt.dateFormat = "MMM d"
-        return "Resets \(fmt.string(from: dt)) at \(timeStr)"
+        return "\(fmt.string(from: dt)) \(joiner) \(timeStr)"
     }
 }
 

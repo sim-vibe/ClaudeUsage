@@ -6,11 +6,19 @@ struct MenuBarLabel: View {
     private var sessionPct: Int { model.rateLimits?.five_hour?.pct ?? 0 }
     private var weekPct: Int { model.rateLimits?.seven_day?.pct ?? 0 }
 
+    private var labelText: String {
+        switch model.menuBarFormat {
+        case .both: return "\(sessionPct)% · \(weekPct)%w"
+        case .session: return "\(sessionPct)%"
+        case .week: return "\(weekPct)%w"
+        }
+    }
+
     var body: some View {
         HStack(spacing: 4) {
             RobotIcon(frameIndex: model.frameIndex, monochrome: model.useMonochromeIcon)
             if (model.isOnboarded || model.isDemo) && model.rateLimits != nil {
-                Text("\(sessionPct)% · \(weekPct)%w")
+                Text(labelText)
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
             } else if !model.isOnboarded && !model.isDemo {
                 // Before setup: a short call to action.

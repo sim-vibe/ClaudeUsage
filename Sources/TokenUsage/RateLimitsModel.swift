@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import AppKit
+import ServiceManagement
 
 struct RateWindow: Codable {
     // Claude Code sometimes sends a fractional percentage (e.g. 14.0000001),
@@ -38,6 +39,27 @@ final class RateLimitsModel: ObservableObject {
         didSet { UserDefaults.standard.set(useMonochromeIcon, forKey: Self.monochromeIconKey) }
     }
 
+    @Published var history: [UsageSample] = UsageHistory.load()
+    /// In-memory only, never saved.
+    @Published private(set) var demoHistory: [UsageSample] = []
+    var displayHistory: [UsageSample] { isDemo ? demoHistory : history }
+
+    /// Which values the menu bar label shows.
+    @Published var menuBarFormat: MenuBarFormat {
+        didSet { UserDefaults.standard.set(menuBarFormat.rawValue, forKey: Self.menuBarFormatKey) }
+    }
+
+    @Published var notificationsEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(notificationsEnabled, forKey: Self.notificationsKey)
+            if !notificationsEnabled { UsageNotifier.disable() }
+        }
+    }
+
+    @Published var launchAtLogin: Bool = SMAppService.mainApp.status == .enabled
+
+    private static let menuBarFormatKey = "menuBarFormat"
+    private static let notificationsKey = "notificationsEnabled"
     private static let animateIconKey = "animateIcon"
     private static let monochromeIconKey = "useMonochromeIcon"
 
@@ -54,6 +76,9 @@ final class RateLimitsModel: ObservableObject {
         let storedAnimate = defaults.object(forKey: Self.animateIconKey) as? Bool
         animateIcon = storedAnimate ?? !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         useMonochromeIcon = defaults.bool(forKey: Self.monochromeIconKey)
+        menuBarFormat = MenuBarFormat(rawValue: defaults.string(forKey: Self.menuBarFormatKey) ?? "") ?? .both
+        notificationsEnabled = defaults.bool(forKey: Self.notificationsKey)
+        UsageNotifier.installPresenter()
         if storedAnimate == nil {
             defaults.set(animateIcon, forKey: Self.animateIconKey)
         }
@@ -72,6 +97,41 @@ final class RateLimitsModel: ObservableObject {
         }
         applyAnimationSetting()
         startAgeTimer()
+    }
+
+    /// Turning it on asks for permission; the switch falls back to off when denied.
+    func setNotifications(_ on: Bool) {
+        guard on else { notificationsEnabled = false; return }
+        UsageNotifier.requestAuthorization { [weak self] granted in
+            self?.notificationsEnabled = granted
+            if granted, let rl = self?.rateLimits, self?.isDemo == false { UsageNotifier.update(rl) }
+            guard !granted else { return }
+            UsageNotifier.isDenied { denied in
+                guard denied, let id = Bundle.main.bundleIdentifier,
+                      let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)") else { return }
+                NSWorkspace.shared.open(url)
+            }
+        }
+    }
+
+    /// Re-read on menu open; the user can change it in System Settings meanwhile.
+    func refreshLaunchAtLogin() {
+        let on = SMAppService.mainApp.status == .enabled
+        if launchAtLogin != on { launchAtLogin = on }
+    }
+
+    /// Reflects the real state afterwards — registration can fail or need approval.
+    func setLaunchAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {}
+        launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    private func process(_ rl: RateLimits) {
+        ReviewGate.noteRealData()
+        history = UsageHistory.record(rl, into: history)
+        if notificationsEnabled { UsageNotifier.update(rl) }
     }
 
     func onboardingCompleted() {
@@ -108,6 +168,7 @@ final class RateLimitsModel: ObservableObject {
             five_hour: RateWindow(used_percentage: 42, resets_at: now + 3 * 3600),
             seven_day: RateWindow(used_percentage: 18, resets_at: now + 4 * 24 * 3600)
         )
+        demoHistory = DemoHistory.make(now: now, sessionReset: now + 3 * 3600, weekReset: now + 4 * 24 * 3600)
         fileAge = 0
         lastLoaded = Date()
     }
@@ -115,6 +176,7 @@ final class RateLimitsModel: ObservableObject {
     /// Leave demo mode and return to the onboarding screen.
     func exitDemo() {
         isDemo = false
+        demoHistory = []
         rateLimits = nil
         lastLoaded = nil
     }
@@ -136,6 +198,7 @@ final class RateLimitsModel: ObservableObject {
                   let rl = try? JSONDecoder().decode(RateLimits.self, from: data) else { return }
             DispatchQueue.main.async { [weak self] in
                 self?.rateLimits = rl
+                self?.process(rl)
                 let modDate = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
                 self?.fileAge = Date().timeIntervalSince(modDate) / 60
                 self?.lastLoaded = Date()
@@ -179,6 +242,18 @@ final class RateLimitsModel: ObservableObject {
                     }
                 }
             }
+        }
+    }
+}
+
+enum MenuBarFormat: String, CaseIterable {
+    case both, session, week
+
+    var title: String {
+        switch self {
+        case .both: return "Both"
+        case .session: return "Session"
+        case .week: return "Week"
         }
     }
 }
